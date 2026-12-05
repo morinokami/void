@@ -1242,7 +1242,10 @@ export function voidPlugin(options?: {
     getApplicationAnalysis,
     isAuthEnabled: () => authEnabled,
     getVersionMetadataBinding: () => versionMetadataBinding,
-    ...(config.target === 'workerd' && { getWorkerdServerEnvKeys: readWorkerdServerEnvKeys }),
+    ...(config.target === 'workerd' && {
+      getWorkerdServerEnvKeys: readWorkerdServerEnvKeys,
+      standaloneWorkerd: true,
+    }),
     devTriggerToken,
     headConfig: config.head,
     prerenderPaths: config.routing?.prerender,
