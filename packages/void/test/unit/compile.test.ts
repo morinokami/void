@@ -1096,7 +1096,10 @@ describe('compileWorkerEntry', () => {
 
 describe('compileWorkerEntry — server env values of a workerd build', () => {
   const envSchemaModule = { importPath: '/app/env.ts', helperPath: '/resolved/env-public.mjs' };
-  const keys = ['API_TOKEN', 'LOG_LEVEL'];
+  const values = [
+    { key: 'API_TOKEN', required: true },
+    { key: 'LOG_LEVEL', required: false },
+  ];
 
   function parses(code: string): void {
     const parsed = parseSync('entry.js', code, { sourceType: 'module', showSemanticErrors: true });
@@ -1106,8 +1109,8 @@ describe('compileWorkerEntry — server env values of a workerd build', () => {
   it('changes nothing for a build without server env values', () => {
     const options = { envSchemaModule, hasQueues: true, live: true, webSocketClasses: ['ChatWs'] };
     const code = compileWorkerEntry(options);
-    expect(compileWorkerEntry({ ...options, workerdServerEnvKeys: [] })).toBe(code);
-    expect(compileWorkerEntry({ ...options, workerdServerEnvKeys: undefined })).toBe(code);
+    expect(compileWorkerEntry({ ...options, workerdServerEnv: [] })).toBe(code);
+    expect(compileWorkerEntry({ ...options, workerdServerEnv: undefined })).toBe(code);
     expect(code).not.toContain('ServerEnv');
     expect(code).not.toContain('__voidPrepareEnv');
   });
@@ -1117,15 +1120,17 @@ describe('compileWorkerEntry — server env values of a workerd build', () => {
       envSchemaModule,
       hasQueues: true,
       hasEmail: true,
-      workerdServerEnvKeys: keys,
+      workerdServerEnv: values,
     });
     parses(code);
     expect(code).toContain(
       'import { createServerEnvLoader as __createServerEnvLoader, loadServerEnvFirst as __loadServerEnvFirst } from ',
     );
+    // With the values that the Worker config requires marked: the loader fails without one. The
+    // env schema validates between the load and that check.
     expect(code).toContain(
-      'const __voidLoadServerEnv = __createServerEnvLoader(["API_TOKEN","LOG_LEVEL"]);\n' +
-        'const __voidPrepareEnv = async (env) => { await __voidLoadServerEnv(env); await _validateEnvOnce(env); };',
+      'const __voidLoadServerEnv = __createServerEnvLoader([{"key":"API_TOKEN","required":true},{"key":"LOG_LEVEL","required":false}]);\n' +
+        'const __voidPrepareEnv = (env) => __voidLoadServerEnv(env, _validateEnvOnce);',
     );
     // The fetch handler validates before it runs anything else.
     expect(code).toContain(', validateEnv: __voidPrepareEnv');
@@ -1142,9 +1147,16 @@ describe('compileWorkerEntry — server env values of a workerd build', () => {
   });
 
   it('loads the values for an app without env.ts, whose config requires a secret', () => {
-    const code = compileWorkerEntry({ hasQueues: true, workerdServerEnvKeys: ['API_TOKEN'] });
+    const code = compileWorkerEntry({
+      hasQueues: true,
+      workerdServerEnv: [{ key: 'API_TOKEN', required: true }],
+    });
     parses(code);
-    expect(code).toContain('const __voidPrepareEnv = __voidLoadServerEnv;');
+    // Nothing else stops a Worker without the secret: the loader is told that it is required.
+    expect(code).toContain(
+      'const __voidLoadServerEnv = __createServerEnvLoader([{"key":"API_TOKEN","required":true}]);\n' +
+        'const __voidPrepareEnv = (env) => __voidLoadServerEnv(env);',
+    );
     expect(code).toContain(', validateEnv: __voidPrepareEnv');
     expect(code).toContain(
       'async function handleScheduled(controller, env, ctx) {\n  await __voidPrepareEnv(env);\n',
@@ -1155,7 +1167,7 @@ describe('compileWorkerEntry — server env values of a workerd build', () => {
   it('exports every Durable Object class so that it loads the values first', () => {
     const code = compileWorkerEntry({
       envSchemaModule,
-      workerdServerEnvKeys: keys,
+      workerdServerEnv: values,
       webSocketClasses: ['ChatWs', 'RemovedRoomWs'],
       live: {
         bindingName: 'VOID_LIVE_abcd1234',
@@ -1187,7 +1199,7 @@ describe('compileWorkerEntry — server env values of a workerd build', () => {
   });
 
   it('keeps the default name of the live class', () => {
-    const code = compileWorkerEntry({ live: true, workerdServerEnvKeys: keys });
+    const code = compileWorkerEntry({ live: true, workerdServerEnv: values });
     parses(code);
     expect(code).toContain('export { __voidLive as VoidLiveStreamDurableObject };');
   });
@@ -1195,7 +1207,7 @@ describe('compileWorkerEntry — server env values of a workerd build', () => {
   it('gives a Workflow the same preparation as a request', () => {
     const code = compileWorkerEntry({
       envSchemaModule,
-      workerdServerEnvKeys: keys,
+      workerdServerEnv: values,
       workflows: [
         { bindingName: 'FLOW', className: 'FlowWorkflow', filePath: '/app/workflows/flow.ts' },
       ],
