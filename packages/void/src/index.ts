@@ -102,6 +102,7 @@ import type { RouteEnvironment } from './router/parse-filename.ts';
 import { resolveSandboxConfig } from './sandbox/config.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv, resolveRemoteMode } from './shared/env.ts';
 import { getSsrServerEntryPath, validateSsrEntry } from './ssr/entry.ts';
+import { workerdServerEnvKeys } from './workerd-config.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from './workflows/platform.ts';
 
 const scheduledPointerCleanups = new Set<string>();
@@ -300,7 +301,7 @@ export function voidPlugin(options?: {
   // warns about it. The Worker config fields are checked only in a Void app: a framework app
   // fails for its framework first.
   const workerdTarget = (sources?: {
-    readRequiredServerEnvKeys?: () => ReadonlyArray<string> | undefined;
+    readServerEnvKeys?: () => ReadonlyArray<string>;
     readDevWorkerConfig?: () => WorkerdDevWorkerConfig | undefined;
   }): Array<Plugin> => {
     if (config.target !== 'workerd') {
@@ -315,7 +316,7 @@ export function voidPlugin(options?: {
       authEnabled,
       usesEmail: bindings.needsEmail === true,
       hasInboundEmail,
-      requiredServerEnvKeys: sources?.readRequiredServerEnvKeys?.() ?? [],
+      serverEnvKeys: sources?.readServerEnvKeys?.() ?? [],
     });
     return [
       workerdTargetGuardPlugin(getFacts),
@@ -455,6 +456,16 @@ export function voidPlugin(options?: {
     };
   }
   let envSchemaFacts: EnvSchemaFacts | undefined;
+  // The secrets that the Worker config requires, known once `mergeBindings` ran.
+  let requiredSecrets: ReadonlyArray<string> = [];
+  // The server env values that workerd passes to a `target: "workerd"` app: its build binds
+  // them, and its Worker entry loads them. Complete after the `config` hooks, which read
+  // `env.ts` and merge the bindings.
+  const readWorkerdServerEnvKeys = (): Array<string> =>
+    workerdServerEnvKeys(
+      { secrets: { required: requiredSecrets } },
+      envSchemaFacts?.serverKeys,
+    ).map(({ key }) => key);
   let assetRouting: AssetRoutingPolicy;
   if (config.worker?.vars) {
     workerConfig.vars = { ...config.worker.vars };
@@ -521,6 +532,11 @@ export function voidPlugin(options?: {
       remoteMode,
     });
     versionMetadataBinding = merged.versionMetadataBinding;
+    // The Cloudflare plugin puts the names of the patch before the config's own.
+    requiredSecrets = [
+      ...(merged.patch.secrets?.required ?? []),
+      ...(resolved.secrets?.required ?? []),
+    ];
     return merged.patch;
   }
 
@@ -630,8 +646,8 @@ export function voidPlugin(options?: {
         // artifact and sources its declared secrets from process.env instead
         // of the in-memory worker config. Populate only missing entries so the
         // shell still wins and `.env` remains a local runtime input. A workerd
-        // preview serves the build as it is, and its process gets the shell's
-        // environment alone.
+        // preview passes the values to the workerd it starts, under the names
+        // that workerd reads (`workerdPreviewPlugin`).
         if (isPreview && !previewsWithWorkerd) {
           for (const [key, value] of Object.entries(env)) {
             process.env[key] ??= value;
@@ -1226,6 +1242,7 @@ export function voidPlugin(options?: {
     getApplicationAnalysis,
     isAuthEnabled: () => authEnabled,
     getVersionMetadataBinding: () => versionMetadataBinding,
+    ...(config.target === 'workerd' && { getWorkerdServerEnvKeys: readWorkerdServerEnvKeys }),
     devTriggerToken,
     headConfig: config.head,
     prerenderPaths: config.routing?.prerender,
@@ -1319,12 +1336,12 @@ export function voidPlugin(options?: {
     ...(config.target === 'workerd'
       ? [
           ...workerdTarget({
-            readRequiredServerEnvKeys: () => envSchemaFacts?.requiredServerKeys,
+            readServerEnvKeys: readWorkerdServerEnvKeys,
             readDevWorkerConfig: () =>
               workerdDevConfig && { ...workerdDevConfig, usesWorkersAi: bindings.needsAI },
           }),
-          workerdOutputPlugin(root, () => workerdBuildSource),
-          workerdPreviewPlugin(root),
+          workerdOutputPlugin(root, () => workerdBuildSource, readWorkerdServerEnvKeys),
+          workerdPreviewPlugin(root, () => envSchemaFacts?.requiredServerKeys ?? []),
         ]
       : []),
     implicitDeployGuard,
