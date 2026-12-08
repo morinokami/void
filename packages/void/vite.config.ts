@@ -213,6 +213,8 @@ export default defineConfig({
         'pathslash',
         // Only package.json is imported, to embed the tested starter toolchain.
         'vite-plus',
+        // Only package.json is imported, to embed the tested Astro adapter release.
+        '@astrojs/cloudflare',
         // Dependency-free; bundled so the CLI interactivity gate (`isWranglerNonInteractiveOrCI`)
         // adds no runtime dependency.
         'ci-info',
