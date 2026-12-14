@@ -4,7 +4,10 @@ import {
   waitForChangedRender,
   waitForFreshHeartbeat,
   waitForIsrCacheHit,
+  waitForRoutedAsset,
 } from '../../../../scripts/kitchen-sink-observations.ts';
+
+type Asset = { status: number; cacheControl: string };
 
 function clock() {
   let time = Date.parse('2026-10-01T00:00:00Z');
@@ -116,5 +119,42 @@ describe('kitchen-sink acceptance observations', () => {
       .mockResolvedValueOnce('HIT');
     await expect(waitForIsrCacheHit(read, options)).resolves.toBe('HIT');
     expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('loads the page again while dispatch serves its asset from another deployment', async () => {
+    const options = clock();
+    const routed = { status: 200, cacheControl: 'private, max-age=31536000, immutable' };
+    const read = vi
+      .fn<() => Promise<Asset>>()
+      .mockResolvedValueOnce({ status: 200, cacheControl: 'private, no-store' })
+      .mockResolvedValueOnce({ status: 200, cacheControl: 'No-Store,Private' })
+      .mockResolvedValueOnce(routed);
+    await expect(waitForRoutedAsset(read, options)).resolves.toBe(routed);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails when the asset keeps coming from another deployment', async () => {
+    const options = clock();
+    const started = options.now();
+    const read = vi
+      .fn<() => Promise<Asset>>()
+      .mockResolvedValue({ status: 200, cacheControl: 'private, no-store' });
+    await expect(waitForRoutedAsset(read, options)).rejects.toThrow(
+      'The hashed asset still came from another deployment',
+    );
+    expect(options.now() - started).toBe(10_000);
+    expect(read).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([
+    { status: 200, cacheControl: 'public, max-age=31536000, immutable' },
+    { status: 200, cacheControl: 'no-store' },
+    { status: 200, cacheControl: 'private, no-store, max-age=0' },
+    { status: 200, cacheControl: '' },
+    { status: 404, cacheControl: 'private, no-store' },
+  ])('leaves $status "$cacheControl" to the caller without loading again', async (asset) => {
+    const read = vi.fn<() => Promise<Asset>>().mockResolvedValue(asset);
+    await expect(waitForRoutedAsset(read, clock())).resolves.toBe(asset);
+    expect(read).toHaveBeenCalledOnce();
   });
 });

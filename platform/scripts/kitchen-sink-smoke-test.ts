@@ -17,11 +17,13 @@ import { describe, it, before, after } from 'node:test';
 import { chromium } from 'playwright';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import {
+  isCrossDeploymentAsset,
   resetKitchenSink,
   waitForChangedRender,
   waitForFreshHeartbeat,
   waitForIsrCacheHit,
   waitForRenderedText,
+  waitForRoutedAsset,
 } from './kitchen-sink-observations.ts';
 
 if (!process.env.SMOKE_URL) {
@@ -155,58 +157,72 @@ void describe(`kitchen-sink smoke (${BASE})`, { concurrency: true }, () => {
     await browser?.close();
   });
 
-  void it('1 — home SSR + asset caching', async () => {
-    const { ctx, page } = await freshPage();
-    try {
-      await goto(page, '/');
+  void it('1 — home SSR + asset caching', async (t) => {
+    // Dispatch caches routing records for 60 seconds, so right after the deploy
+    // the page and its asset can come from different deployments. Load both
+    // again until they agree.
+    let attempt = 0;
+    const { url, ...asset } = await waitForRoutedAsset(
+      async () => {
+        attempt += 1;
+        const { ctx, page } = await freshPage();
+        try {
+          await goto(page, '/');
 
-      const body = await page.textContent('body');
-      assert.ok(body?.includes('Kitchen Sink'), "page contains 'Kitchen Sink'");
-      assert.ok(body?.includes('Auth'), "page contains 'Auth'");
+          const body = await page.textContent('body');
+          assert.ok(body?.includes('Kitchen Sink'), "page contains 'Kitchen Sink'");
+          assert.ok(body?.includes('Auth'), "page contains 'Auth'");
 
-      // Find a hashed asset URL in the HTML source (hashes are base64url-like, e.g. DOjtQvIZ)
-      const html = await page.content();
-      const assetMatch = html.match(/\/(assets\/[^"']+[-._][A-Za-z0-9_-]{6,}\.(js|css))/);
-      assert.ok(assetMatch, 'found hashed asset URL in HTML');
+          // Find a hashed asset URL in the HTML source (hashes are base64url-like, e.g. DOjtQvIZ)
+          const html = await page.content();
+          const assetMatch = html.match(/\/(assets\/[^"']+[-._][A-Za-z0-9_-]{6,}\.(js|css))/);
+          assert.ok(assetMatch, 'found hashed asset URL in HTML');
 
-      const assetUrl = `${BASE}/${assetMatch[1]}?smoke=${uid}`;
+          const assetUrl = `${BASE}/${assetMatch[1]}?smoke=${uid}-${attempt}`;
 
-      // A unique URL forces a fresh network GET without sending cache-bypass
-      // directives to the origin. Omit application/Access session cookies too.
-      // Cookie-bearing requests deliberately bypass the shared asset cache.
-      // The browser context still supplies Access service-token headers when
-      // configured; those protected requests exercise the private cache policy.
-      const asset = await page.evaluate(async (url) => {
-        const res = await fetch(url, { credentials: 'omit' });
-        return {
-          status: res.status,
-          cacheControl: res.headers.get('cache-control') || '',
-          contentType: res.headers.get('content-type'),
-          cfCacheStatus: res.headers.get('cf-cache-status'),
-        };
-      }, assetUrl);
+          // A unique URL forces a fresh network GET without sending cache-bypass
+          // directives to the origin. Omit application/Access session cookies too.
+          // Cookie-bearing requests deliberately bypass the shared asset cache.
+          // The browser context still supplies Access service-token headers when
+          // configured; those protected requests exercise the private cache policy.
+          const observed = await page.evaluate(async (href) => {
+            const res = await fetch(href, { credentials: 'omit' });
+            return {
+              status: res.status,
+              cacheControl: res.headers.get('cache-control') || '',
+              contentType: res.headers.get('content-type'),
+              cfCacheStatus: res.headers.get('cf-cache-status'),
+            };
+          }, assetUrl);
+          if (isCrossDeploymentAsset(observed)) {
+            t.diagnostic(`${assetUrl} came from another deployment; loading the page again`);
+          }
+          return { url: assetUrl, ...observed };
+        } finally {
+          await ctx.close();
+        }
+      },
+      { timeoutMs: 90_000 },
+    );
 
-      assert.equal(asset.status, 200, `asset GET succeeds (got ${asset.status})`);
-      const accessProtected = Object.keys(CF_ACCESS).length > 0;
-      const expectedDirective = accessProtected ? 'private' : 'immutable';
-      const directives = asset.cacheControl
-        .toLowerCase()
-        .split(',')
-        .map((part) => part.trim());
-      assert.ok(
-        directives.includes(expectedDirective),
-        `Cache-Control includes ${expectedDirective} for ${assetUrl} (got: ${JSON.stringify(asset)})`,
-      );
-      assert.ok(
-        directives.includes('immutable') &&
-          !directives.some((directive) =>
-            ['no-store', 'no-cache', accessProtected ? 'public' : 'private'].includes(directive),
-          ),
-        `Cache-Control has no contradictory directives (got: ${asset.cacheControl})`,
-      );
-    } finally {
-      await ctx.close();
-    }
+    assert.equal(asset.status, 200, `asset GET succeeds (got ${asset.status})`);
+    const accessProtected = Object.keys(CF_ACCESS).length > 0;
+    const expectedDirective = accessProtected ? 'private' : 'immutable';
+    const directives = asset.cacheControl
+      .toLowerCase()
+      .split(',')
+      .map((part) => part.trim());
+    assert.ok(
+      directives.includes(expectedDirective),
+      `Cache-Control includes ${expectedDirective} for ${url} (got: ${JSON.stringify(asset)})`,
+    );
+    assert.ok(
+      directives.includes('immutable') &&
+        !directives.some((directive) =>
+          ['no-store', 'no-cache', accessProtected ? 'public' : 'private'].includes(directive),
+        ),
+      `Cache-Control has no contradictory directives (got: ${asset.cacheControl})`,
+    );
   });
 
   void it('2 — SPA navigation', async () => {

@@ -68,6 +68,8 @@ Set `SMOKE_SANDBOX=1` and `SMOKE_E2E_TOKEN` to the fixture's secret when running
 
    Expect `200 public, max-age=31536000, immutable` for a public target or `200 private, max-age=31536000, immutable` for the Access-protected staging target. Cloudflare also documents that its [Cache API is unavailable for Workers fronted by Access](https://developers.cloudflare.com/workers/runtime-apis/cache/#background); this authenticated check does not assert an edge-cache hit.
 
+   Within about a minute of a deploy, dispatch can route the page and its asset to different deployments while its routing cache catches up. It then serves the asset from the other deployment with `200 private, no-store` ([deployment asset skew](../meta/design-docs/0096-deployment-asset-skew.md)). Load the page again and repeat the check. The automated suite does this for up to 90 seconds, then fails if the asset still comes from another deployment.
+
 ### 2. SPA navigation (no full reload)
 
 1. Visit `/`.

@@ -49,12 +49,12 @@ export async function resetKitchenSink(
   return now();
 }
 
-async function pollObservation(
-  read: () => Promise<string | null>,
-  accepts: (value: string | null, now: number) => boolean,
+async function pollObservation<T>(
+  read: () => Promise<T | null>,
+  accepts: (value: T | null, now: number) => boolean,
   description: string,
   options: PollOptions,
-): Promise<string> {
+): Promise<T> {
   const now = options.now ?? Date.now;
   const wait =
     options.wait ??
@@ -120,6 +120,45 @@ export function waitForIsrCacheHit(
     read,
     (value) => value === 'HIT',
     'No ISR cache hit was observed; check the deployment ISR manifest and dispatch cache configuration',
+    options,
+  );
+}
+
+type AssetObservation = { status: number; cacheControl: string };
+
+/**
+ * True for the answer dispatch gives a Worker-first hashed asset that only
+ * another recent deployment has. Dispatch reads routing records through a
+ * 60-second KV cache, so for about a minute after a deploy a page and its
+ * assets can resolve to different deployments. See
+ * meta/design-docs/0096-deployment-asset-skew.md.
+ */
+export function isCrossDeploymentAsset(asset: AssetObservation): boolean {
+  const directives = asset.cacheControl
+    .toLowerCase()
+    .split(',')
+    .map((directive) => directive.trim());
+  return (
+    asset.status === 200 &&
+    directives.length === 2 &&
+    directives.includes('private') &&
+    directives.includes('no-store')
+  );
+}
+
+/**
+ * Load the page and its hashed asset again until the asset comes from the
+ * deployment dispatch routes to, and return that answer for the caller to
+ * assert. Any other answer returns at once.
+ */
+export function waitForRoutedAsset<T extends AssetObservation>(
+  read: () => Promise<T>,
+  options: PollOptions,
+): Promise<T> {
+  return pollObservation(
+    read,
+    (asset) => asset !== null && !isCrossDeploymentAsset(asset),
+    "The hashed asset still came from another deployment; check that the page's deployment lists it, the project's routing record, and dispatch recent-deployment-asset logs",
     options,
   );
 }
